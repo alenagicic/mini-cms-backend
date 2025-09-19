@@ -1,0 +1,583 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: thissociety-backend-api
+
+Parameters:
+  ImageUploadBucketName:
+    Type: String
+    Description: The globally unique name for the S3 image upload bucket.
+  ArticlesCommentsTableName:
+    Type: String
+    Description: The name for the articles and comments DynamoDB table.
+  AccountsTableName:
+    Type: String
+    Description: The name for the accounts DynamoDB table.
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Description: A comma-separated list of domains allowed to access the API.
+
+Globals:
+  Function:
+    Timeout: 10
+    Runtime: python3.9
+    Architectures:
+      - x86_64
+
+Resources:
+  ArticlesCommentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref ArticlesCommentsTableName
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: TagPK
+          AttributeType: S
+        - AttributeName: TagSearchPK
+          AttributeType: S
+        - AttributeName: TagSearchSK
+          AttributeType: S
+        - AttributeName: GSIAuthorPK
+          AttributeType: S
+        - AttributeName: GSIAuthorSK
+          AttributeType: S
+        - AttributeName: article_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      BillingMode: PAY_PER_REQUEST
+      GlobalSecondaryIndexes:
+        - IndexName: ArticleTagsGSI
+          KeySchema:
+            - AttributeName: TagPK
+              KeyType: HASH
+            - AttributeName: SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: TagSearchGSI
+          KeySchema:
+            - AttributeName: TagSearchPK
+              KeyType: HASH
+            - AttributeName: TagSearchSK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: AuthorArticlesGSI
+          KeySchema:
+            - AttributeName: GSIAuthorPK
+              KeyType: HASH
+            - AttributeName: GSIAuthorSK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: ArticleIdGSI
+          KeySchema:
+            - AttributeName: article_id
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  AccountsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref AccountsTableName
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: username
+          AttributeType: S
+        - AttributeName: username_prefix
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+      GlobalSecondaryIndexes:
+        - IndexName: EmailIndex
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: UsernameIndex
+          KeySchema:
+            - AttributeName: username
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: UsernamePrefixIndex
+          KeySchema:
+            - AttributeName: username_prefix
+              KeyType: HASH
+            - AttributeName: username
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  BackendFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccessPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Scan
+                  - dynamodb:Query
+                  - dynamodb:BatchGetItem
+                  - dynamodb:BatchWriteItem
+                Resource:
+                  - !GetAtt ArticlesCommentsTable.Arn
+                  - !Sub "${ArticlesCommentsTable.Arn}/index/*"
+                  - !GetAtt AccountsTable.Arn
+                  - !Sub "${AccountsTable.Arn}/index/*"
+        - PolicyName: S3PresignAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                  - s3:PutObjectAcl
+                Resource:
+                  - !Sub "arn:aws:s3:::${ImageUploadBucket}"
+                  - !Sub "arn:aws:s3:::${ImageUploadBucket}/*"
+
+  BackendApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: Prod
+      Cors:
+        AllowOrigin: !Join [",", !Ref AllowedOrigins]
+        AllowHeaders:
+          - "Content-Type"
+          - "X-Amz-Date"
+          - "Authorization"
+          - "X-Api-Key"
+        AllowMethods:
+          - "GET"
+          - "POST"
+          - "PUT"
+          - "DELETE"
+          - "OPTIONS"
+        AllowCredentials: true
+      Auth:
+        ApiKeyRequired: true
+
+  ImageUploadBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref ImageUploadBucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        IgnorePublicAcls: false
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: !Ref AllowedOrigins
+            AllowedMethods:
+              - GET
+              - PUT
+              - POST
+            AllowedHeaders:
+              - "*"
+            MaxAge: 3000
+
+  BackendFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: main/
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt BackendFunctionRole.Arn
+      Environment:
+        Variables:
+          ARTICLES_COMMENTS_TABLE_NAME: !Ref ArticlesCommentsTable
+          ACCOUNTS_TABLE_NAME: !Ref AccountsTable
+          IMAGE_UPLOAD_BUCKET_NAME: !Ref ImageUploadBucket
+      Events:
+        AccountSigninApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/signin
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        AccountSignupApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/signup
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        AccountSignOutApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/signout
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        AccountCheckOutApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/checkuser
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        AccountGeneralApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        AccountLookupOnId:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/lookupid/{user_id}
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        AccountUsername:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/checkusername/{username}
+            Method: ANY
+            Auth:
+              ApiKeyRequired: false
+        AccountLookupUsernameToId:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/checkusername/{username}/returnid
+            Method: ANY
+            Auth:
+              ApiKeyRequired: false
+        ArticlesRootApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ArticleIdApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ArticleUserIdApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/byauthor
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        NotificationApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /users/{user_id}/notifications
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        NotificationMarkApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /users/{user_id}/notifications/{notification_sk}
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ArticleCommentsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}/comment
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ArticleCommentIdApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}/comment/{comment_id}
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ReturnPresignedURL:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/presignedurl
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ArticlesCommentLatestGet:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}/comment/latest
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ArticleTagsGetLatest:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/tags/suggestions
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        ArticlesOptionsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        ArticlesPutOptionsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        ArticlesCommentsPutOptionsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}/comment/{comment_id}
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        ReturnPresignedURLoptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/presignedurl
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        ArticlesCommentOptionsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}/comment
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        ArticlesCommentLatestOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/{article_id}/comment/latest
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountSigninOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/signin
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountSignupOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/signup
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountSignOutOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/signout
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountCheckOutOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/checkuser
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        ArticleTagsGetLatestOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/tags/suggestions
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        ArticlesByAuthorOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /articles/byauthor
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        NotificationOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /users/{user_id}/notifications
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        NotificationMarkOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /users/{user_id}/notifications/{notification_sk}
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountGeneralOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountUsernameOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/checkusername/{username}
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountLookupOnIdOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/lookupid/{user_id}
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+        AccountLookupUsernameToIdOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BackendApi
+            Path: /account/checkusername/{username}/returnid
+            Method: OPTIONS
+            Auth:
+              ApiKeyRequired: false
+              
+  BackendApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: thissociety-backend-api-key
+      Description: API Key for thissociety backend API
+      Enabled: true
+      StageKeys:
+        - RestApiId: !Ref BackendApi
+          StageName: Prod
+    DependsOn: BackendApiProdStage
+
+  ImageUploadBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ImageUploadBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowPublicRead
+            Effect: Allow
+            Principal: "*"
+            Action: 
+              - s3:GetObject
+            Resource: 
+              - !Sub "arn:aws:s3:::${ImageUploadBucket}/*"
+
+  BackendUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    Properties:
+      UsagePlanName: thissociety-backend-usage-plan
+      Description: Throttle and quota config for backend
+      Quota:
+        Limit: 50000
+        Period: MONTH
+      Throttle:
+        RateLimit: 100
+        BurstLimit: 50
+      ApiStages:
+        - ApiId: !Ref BackendApi
+          Stage: Prod
+    DependsOn: BackendApiProdStage
+
+  BackendUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref BackendApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref BackendUsagePlan
+
+Outputs:
+  BackendApiUrl:
+    Description: "API Gateway endpoint URL"
+    Value: !Sub "https://${BackendApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/"
+  BackendFunctionArn:
+    Description: "Backend Lambda Function ARN"
+    Value: !GetAtt BackendFunction.Arn
+  BackendFunctionIamRoleArn:
+    Description: "Backend Lambda IAM Role ARN"
+    Value: !GetAtt BackendFunctionRole.Arn
+  ArticlesCommentsTableArn:
+    Description: "Articles + Comments DynamoDB ARN"
+    Value: !GetAtt ArticlesCommentsTable.Arn
+  BackendApiKeyName:
+    Description: "Name of created API Key"
+    Value: !Ref BackendApiKey
+  BackendUsagePlanName:
+    Description: "Name of created Usage Plan"
+    Value: !Ref BackendUsagePlan

@@ -1,0 +1,58 @@
+name: Deploy SAM Python app
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        # If your testing dependencies are not in requirements.txt, uncomment the next line.
+        # pip install pytest moto
+
+    - name: Run tests
+      env:
+        PYTHONPATH: ./main
+        AWS_REGION: eu-north-1
+        AWS_DEFAULT_REGION: eu-north-1
+      run: pytest main/test --maxfail=1 --disable-warnings -q
+
+    - name: Install AWS SAM CLI
+      run: pip install aws-sam-cli
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v2
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: eu-north-1
+
+    - name: Build SAM application
+      run: sam build
+
+    - name: Deploy SAM application
+      run: |
+        sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
+        --stack-name thissociety-backend-api \
+        --region eu-north-1 \
+        --capabilities CAPABILITY_IAM \
+        --parameter-overrides \
+        ImageUploadBucketName=${{ secrets.IMAGE_UPLOAD_BUCKET_NAME }} \
+        ArticlesCommentsTableName=${{ secrets.ARTICLES_COMMENTS_TABLE_NAME }} \
+        AccountsTableName=${{ secrets.ACCOUNTS_TABLE_NAME }} \
+        AllowedOrigins=${{ secrets.ALLOWED_ORIGINS }}

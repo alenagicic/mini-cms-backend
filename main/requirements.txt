@@ -1,0 +1,7 @@
+requests
+boto3
+pydantic[email]
+bcrypt
+PyJWT
+pytest
+moto
